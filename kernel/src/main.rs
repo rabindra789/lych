@@ -7,12 +7,15 @@ mod arch;
 mod drivers;
 mod memory;
 mod platform;
+mod sched;
 mod sync;
 
 use core::panic::PanicInfo;
 use drivers::uart;
 
 use crate::arch::exception::ExceptionFrame;
+use alloc::alloc::{alloc, dealloc};
+use core::alloc::Layout;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 static SECONDARY_ONLINE: AtomicU64 = AtomicU64::new(0);
@@ -25,6 +28,19 @@ static CPU0_READY: AtomicU64 = AtomicU64::new(0);
 static CPU1_READY: AtomicU64 = AtomicU64::new(0);
 static SMP_START: AtomicU64 = AtomicU64::new(0);
 
+const HEAP_TEST_ALLOCS: usize = 16;
+const HEAP_TEST_SIZE: usize = 64;
+
+static CPU0_HEAP_PTRS: [AtomicU64; HEAP_TEST_ALLOCS] =
+    [const { AtomicU64::new(0) }; HEAP_TEST_ALLOCS];
+
+static CPU1_HEAP_PTRS: [AtomicU64; HEAP_TEST_ALLOCS] =
+    [const { AtomicU64::new(0) }; HEAP_TEST_ALLOCS];
+
+static CPU0_HEAP_READY: AtomicU64 = AtomicU64::new(0);
+static CPU1_HEAP_READY: AtomicU64 = AtomicU64::new(0);
+static CPU1_HEAP_OK: AtomicU64 = AtomicU64::new(0);
+
 fn run_smp_workload(seed: u64) -> u64 {
     let mut value = seed;
 
@@ -34,6 +50,159 @@ fn run_smp_workload(seed: u64) -> u64 {
     }
 
     value
+}
+
+fn run_concurrent_heap_workload(cpu_id: u64) -> bool {
+    let layout = Layout::from_size_align(HEAP_TEST_SIZE, 16).unwrap();
+
+    let pointers = if cpu_id == 0 {
+        &CPU0_HEAP_PTRS
+    } else {
+        &CPU1_HEAP_PTRS
+    };
+
+    let other_pointers = if cpu_id == 0 {
+        &CPU1_HEAP_PTRS
+    } else {
+        &CPU0_HEAP_PTRS
+    };
+
+    let ready = if cpu_id == 0 {
+        &CPU0_HEAP_READY
+    } else {
+        &CPU1_HEAP_READY
+    };
+
+    let other_ready = if cpu_id == 0 {
+        &CPU1_HEAP_READY
+    } else {
+        &CPU0_HEAP_READY
+    };
+
+    let mut allocations = [core::ptr::null_mut::<u8>(); HEAP_TEST_ALLOCS];
+    let mut success = true;
+
+    // Allocate and retain all blocks while the other CPU does the same.
+    for index in 0..HEAP_TEST_ALLOCS {
+        let ptr = unsafe { alloc(layout) };
+
+        if ptr.is_null() {
+            success = false;
+            break;
+        }
+
+        allocations[index] = ptr;
+        pointers[index].store(ptr as u64, Ordering::Release);
+
+        let pattern = (cpu_id as u8).wrapping_add(index as u8);
+
+        unsafe {
+            core::ptr::write_bytes(ptr, pattern, HEAP_TEST_SIZE);
+        }
+    }
+
+    // Publish allocations so the other CPU can inspect their addresses.
+    ready.store(1, Ordering::Release);
+
+    let start = arch::timer::counter();
+    let timeout = arch::timer::frequency().saturating_mul(5);
+
+    while other_ready.load(Ordering::Acquire) == 0 {
+        if arch::timer::counter().wrapping_sub(start) >= timeout {
+            success = false;
+            break;
+        }
+
+        core::hint::spin_loop();
+    }
+
+    if success {
+        // Check that our allocations do not overlap the other CPU's.
+        for ptr in allocations.iter().copied() {
+            if ptr.is_null() {
+                success = false;
+                break;
+            }
+
+            let start = ptr as usize;
+            let end = start + HEAP_TEST_SIZE;
+
+            for other in other_pointers {
+                let other_start = other.load(Ordering::Acquire) as usize;
+
+                if other_start == 0 {
+                    success = false;
+                    break;
+                }
+
+                let other_end = other_start + HEAP_TEST_SIZE;
+
+                if start < other_end && other_start < end {
+                    success = false;
+                    break;
+                }
+            }
+
+            if !success {
+                break;
+            }
+        }
+    }
+
+    // Verify that our memory contents were not corrupted.
+    for (index, ptr) in allocations.iter().copied().enumerate() {
+        if ptr.is_null() {
+            continue;
+        }
+
+        let expected = (cpu_id as u8).wrapping_add(index as u8);
+
+        for offset in 0..HEAP_TEST_SIZE {
+            let actual = unsafe { ptr.add(offset).read_volatile() };
+
+            if actual != expected {
+                success = false;
+                break;
+            }
+        }
+    }
+
+    // Release every successful allocation.
+    for ptr in allocations.iter().copied() {
+        if !ptr.is_null() {
+            unsafe {
+                dealloc(ptr, layout);
+            }
+        }
+    }
+
+    success
+}
+
+fn kernel_thread(arg: u64) {
+    for iteration in 0..5 {
+        uart::write(|out| {
+            out.puts("CPU: ");
+            out.put_hex(arch::cpu::cpu_affinity());
+
+            out.puts(" Thread: ");
+            out.put_hex(arg);
+
+            out.puts(" Iteration: ");
+            out.put_hex(iteration);
+
+            out.putc(b'\n');
+        });
+
+        sched::yield_now();
+    }
+}
+
+fn start_scheduler(cpu_id: u64) -> ! {
+    sched::run(&[
+        (kernel_thread, cpu_id * 2 + 1),
+        (kernel_thread, cpu_id * 2 + 2),
+    ]);
 }
 
 /// First Rust func to executed by the kernel
@@ -236,6 +405,16 @@ pub extern "C" fn kernel_main() -> ! {
                 SMP_START.store(1, Ordering::Release);
                 uart::puts("CPU0: Released SMP barrier\n");
 
+                uart::puts("CPU0: Starting concurrent heap workload\n");
+
+                let cpu0_heap_ok = run_concurrent_heap_workload(0);
+
+                uart::puts(if cpu0_heap_ok {
+                    "CPU0: Heap workload passed\n"
+                } else {
+                    "CPU0: Heap workload failed\n"
+                });
+
                 let cpu0_result = run_smp_workload(0x1234);
                 CPU0_WORK_DONE.store(cpu0_result, Ordering::Release);
 
@@ -257,15 +436,21 @@ pub extern "C" fn kernel_main() -> ! {
                 } else {
                     uart::puts("SMP BARRIER TEST FAILED\n");
                 }
+
+                let cpu1_heap_ok = CPU1_HEAP_OK.load(Ordering::Acquire) == 1;
+
+                if cpu0_heap_ok && cpu1_heap_ok {
+                    uart::puts("SMP HEAP TEST PASSED\n");
+                } else {
+                    uart::puts("SMP HEAP TEST FAILED\n");
+                }
             }
         } else {
             uart::puts("CPU1 startup timed out\n");
         }
     }
 
-    loop {
-        core::hint::spin_loop();
-    }
+    start_scheduler(0)
 }
 
 #[panic_handler]
@@ -486,6 +671,18 @@ pub extern "C" fn secondary_rust_entry(cpu_id: u64) -> ! {
         core::hint::spin_loop();
     }
 
+    uart::puts("CPU1: Starting concurrent heap workload\n");
+
+    let cpu1_heap_ok = run_concurrent_heap_workload(1);
+
+    uart::puts(if cpu1_heap_ok {
+        "CPU1: Heap workload passed\n"
+    } else {
+        "CPU1: Heap workload failed\n"
+    });
+
+    CPU1_HEAP_OK.store(cpu1_heap_ok as u64, Ordering::Release);
+
     uart::puts("CPU1: Starting workload\n");
 
     let cpu1_result = run_smp_workload(0x5678);
@@ -493,7 +690,5 @@ pub extern "C" fn secondary_rust_entry(cpu_id: u64) -> ! {
 
     uart::puts("CPU1: Workload complete\n");
 
-    loop {
-        arch::cpu::wait_for_interrupt();
-    }
+    start_scheduler(1)
 }
