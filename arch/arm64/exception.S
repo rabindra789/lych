@@ -179,8 +179,23 @@ exception_irq_current_el_spx:
     stp q28, q29, [sp, #-32]!
     stp q30, q31, [sp, #-32]!
 
-    // Call the Rust IRQ handler.
+    // A scheduler switch can leave this IRQ frame on the thread's stack
+    // while another thread takes interrupts on the same CPU.
+    mrs x0, elr_el1
+    mrs x1, spsr_el1
+    PUSH_PAIR x0, x1
+    mrs x0, fpcr
+    mrs x1, fpsr
+    PUSH_PAIR x0, x1
+
     bl irq_handler
+
+    POP_PAIR x0, x1
+    msr fpcr, x0
+    msr fpsr, x1
+    POP_PAIR x0, x1
+    msr elr_el1, x0
+    msr spsr_el1, x1
 
     // Restore SIMD/FP registers.
     ldp q30, q31, [sp], #32

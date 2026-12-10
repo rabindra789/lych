@@ -191,6 +191,8 @@ pub fn wait_for_interrupt() {
 }
 
 pub fn init() {
+    // Early timer and IPI handlers run before a scheduler is installed.
+    unsafe { asm!("msr TPIDR_EL1, xzr") };
     enable_fp_simd();
     configure_mair();
     configure_tcr();

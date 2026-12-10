@@ -55,9 +55,7 @@ pub fn handle(kind: IpiKind) {
             }
         }
 
-        IpiKind::Reschedule => {
-            // Schedular integration will be added later.
-        }
+        IpiKind::Reschedule => crate::sched::request_reschedule(),
 
         IpiKind::Work => {
             if crate::arch::cpu::cpu_affinity() == 1 {

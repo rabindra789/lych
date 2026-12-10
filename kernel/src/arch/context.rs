@@ -13,6 +13,10 @@ pub struct CpuContext {
 
     /// Callee-saved FP/SIMD registers d8 through d15.
     pub d8_d15: [u64; 8],
+
+    /// A suspended IRQ and a voluntary yield share this switch path.
+    pub fpcr: u32,
+    pub fpsr: u32,
 }
 
 impl CpuContext {
@@ -21,6 +25,8 @@ impl CpuContext {
             x19_x30: [0; 12],
             sp: 0,
             d8_d15: [0; 8],
+            fpcr: 0,
+            fpsr: 0,
         }
     }
 }
@@ -29,7 +35,9 @@ const _: () = {
     assert!(offset_of!(CpuContext, x19_x30) == 0);
     assert!(offset_of!(CpuContext, sp) == 96);
     assert!(offset_of!(CpuContext, d8_d15) == 104);
-    assert!(size_of::<CpuContext>() == 168);
+    assert!(offset_of!(CpuContext, fpcr) == 168);
+    assert!(offset_of!(CpuContext, fpsr) == 172);
+    assert!(size_of::<CpuContext>() == 176);
 };
 
 unsafe extern "C" {

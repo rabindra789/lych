@@ -1,8 +1,10 @@
 use alloc::alloc::{alloc, dealloc};
+use alloc::sync::Arc;
 use core::alloc::Layout;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::context::CpuContext;
+use crate::arch::{cpu, ipi};
 
 const KERNEL_STACK_SIZE: usize = 16 * 1024;
 
@@ -10,10 +12,33 @@ static NEXT_THREAD_ID: AtomicU64 = AtomicU64::new(1);
 
 pub type ThreadEntry = fn(u64);
 
+struct WakeState {
+    owner: u64,
+    pending: AtomicBool,
+}
+
+/// A wake handle may outlive the thread. It only owns the notification.
+#[derive(Clone)]
+pub struct WakeHandle(Arc<WakeState>);
+
+impl WakeHandle {
+    /// Supply one permit to block(). Repeated notifications coalesce.
+    pub fn wake(&self) {
+        if !self.0.pending.swap(true, Ordering::Release) {
+            ipi::send(self.0.owner, ipi::IpiKind::Reschedule);
+        }
+    }
+
+    pub(super) fn take_notification(&self) -> bool {
+        self.0.pending.swap(false, Ordering::Acquire)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ThreadState {
     Ready,
     Running,
+    Blocked,
     Exited,
 }
 
@@ -52,6 +77,7 @@ pub struct Thread {
     pub id: u64,
     pub context: CpuContext,
     pub state: ThreadState,
+    pub wake: WakeHandle,
     pub entry: ThreadEntry,
     pub arg: u64,
 
@@ -72,6 +98,10 @@ impl Thread {
             id: NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed),
             context,
             state: ThreadState::Ready,
+            wake: WakeHandle(Arc::new(WakeState {
+                owner: cpu::read_mpidr_el1(),
+                pending: AtomicBool::new(false),
+            })),
             entry,
             arg,
             _stack: stack,

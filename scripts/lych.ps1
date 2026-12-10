@@ -11,13 +11,24 @@ $ErrorActionPreference = 'Stop'
 $Project = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Write-Host "Project root: $Project" -ForegroundColor DarkGray
 
+function Build-Kernel {
+    Push-Location -LiteralPath $Project
+    try {
+        cargo build --release
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    finally {
+        Pop-Location
+    }
+}
+
 switch ($Command) {
     'build' {
-        cargo build --release
+        Build-Kernel
     }
 
     'run' {
-        cargo build --release
+        Build-Kernel
 
         & qemu-system-aarch64 `
             -M virt,gic-version=3 `
@@ -29,7 +40,7 @@ switch ($Command) {
     }
 
     'debug' {
-        cargo build --release
+        Build-Kernel
 
         & qemu-system-aarch64 `
             -M virt,gic-version=3 `

@@ -18,7 +18,8 @@
  *   80 - x29
  *   88 - x30
  *   96 - SP
- *   104 - dB through d15
+ *   104 - d8 through d15
+ *   168 - FPCR and FPSR (32 bits each)
 */
 
 .section ".text"
@@ -44,6 +45,9 @@ context_switch_asm:
     stp d10, d11, [x0, #120]
     stp d12, d13, [x0, #136]
     stp d14, d15, [x0, #152]
+    mrs x9, fpcr
+    mrs x10, fpsr
+    stp w9, w10, [x0, #168]
 
     // Restore incoming callee-saved registers.
     ldp x19, x20, [x1, #0]
@@ -58,6 +62,9 @@ context_switch_asm:
     ldp d10, d11, [x1, #120]
     ldp d12, d13, [x1, #136]
     ldp d14, d15, [x1, #152]
+    ldp w9, w10, [x1, #168]
+    msr fpcr, x9
+    msr fpsr, x10
 
     ldr x9, [x1, #96]
     mov sp, x9

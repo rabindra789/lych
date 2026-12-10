@@ -3,8 +3,8 @@
 set -e
 
 PROJECT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-cd "$PROJECT" 
-CPUS='${2:-2}"
+cd "$PROJECT"
+CPUS="${2:-2}"
 
 case "$1" in
     build)
@@ -13,9 +13,6 @@ case "$1" in
 
     run)
         cargo build --release
-        if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-        }
 
         exec qemu-system-aarch64 \
             -M virt,gic-version=3 \
@@ -27,9 +24,6 @@ case "$1" in
 
     debug)
         cargo build --release
-        if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-        }
 
         exec qemu-system-aarch64 \
             -M virt,gic-version=3 \

@@ -180,6 +180,9 @@ fn run_concurrent_heap_workload(cpu_id: u64) -> bool {
 }
 
 fn kernel_thread(arg: u64) {
+    if arg % 2 == 1 {
+        sched::spawn(kernel_thread, arg + 1);
+    }
     for iteration in 0..5 {
         uart::write(|out| {
             out.puts("CPU: ");
@@ -201,7 +204,8 @@ fn kernel_thread(arg: u64) {
 fn start_scheduler(cpu_id: u64) -> ! {
     sched::run(&[
         (kernel_thread, cpu_id * 2 + 1),
-        (kernel_thread, cpu_id * 2 + 2),
+        #[cfg(feature = "scheduler-check")]
+        (sched::check::run, cpu_id),
     ]);
 }
 
@@ -576,11 +580,13 @@ pub extern "C" fn irq_handler() {
 
     if intid == arch::gic::TIMER_IRQ {
         arch::timer_tick::on_timer_interrupt();
+        sched::request_reschedule();
     } else if let Some(kind) = arch::ipi::IpiKind::from_interrupt_id(intid) {
         arch::ipi::handle(kind);
     }
 
     arch::gic::end_interrupt(intid);
+    sched::on_irq_return();
 }
 
 unsafe extern "C" {
