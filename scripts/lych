@@ -3,7 +3,8 @@
 set -e
 
 PROJECT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-cd "$PROJECT"
+cd "$PROJECT" 
+CPUS='${2:-2}"
 
 case "$1" in
     build)
@@ -12,20 +13,28 @@ case "$1" in
 
     run)
         cargo build --release
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
 
         exec qemu-system-aarch64 \
             -M virt,gic-version=3 \
             -cpu cortex-a72 \
+            -smp "$CPUS" \
             -nographic \
             -kernel target/aarch64-unknown-none/release/kernel
         ;;
 
     debug)
         cargo build --release
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
 
         exec qemu-system-aarch64 \
             -M virt,gic-version=3 \
             -cpu cortex-a72 \
+            -smp "$CPUS" \
             -nographic \
             -S \
             -gdb tcp::1234 \

@@ -2,7 +2,7 @@ param(
     [Parameter(Position = 0)]
     [string]$Command,
 
-    [int]$Cpus = 1
+    [int]$Cpus = 2
 )
 
 Set-StrictMode -Version Latest
@@ -34,6 +34,7 @@ switch ($Command) {
         & qemu-system-aarch64 `
             -M virt,gic-version=3 `
             -cpu cortex-a72 `
+            -smp $Cpus `
             -nographic `
             -S `
             -gdb tcp::1234 `
