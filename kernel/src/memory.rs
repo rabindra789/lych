@@ -2,6 +2,7 @@ pub mod allocator;
 pub mod heap;
 pub mod mmu;
 
+use crate::sync::spinlock::SpinLock;
 use allocator::PhysicalMemoryManager;
 
 pub const HEAP_START: u64 = 0x4100_0000;
@@ -170,7 +171,7 @@ pub fn bitmap_size() -> u64 {
     allocator::bitmap_size(frame_count())
 }
 
-static mut PHYSICAL_MEMORY: Option<PhysicalMemoryManager> = None;
+static PHYSICAL_MEMORY: SpinLock<Option<PhysicalMemoryManager>> = SpinLock::new(None);
 
 /// Initialize the physical frame allocator over the usable memory region.
 ///
@@ -184,20 +185,19 @@ pub fn init() {
 
     manager.reserve_range(HEAP_START, HEAP_MAX);
 
-    unsafe {
-        PHYSICAL_MEMORY = Some(manager);
-    }
+    let mut memory = PHYSICAL_MEMORY.lock_irqsave();
+
+    assert!(memory.is_none());
+    *memory = Some(manager);
 }
 
 #[allow(dead_code)] // Used by page-table and allocation callers.
 pub fn with_physical_memory<R>(f: impl FnOnce(&mut PhysicalMemoryManager) -> R) -> R {
-    unsafe {
-        let slot = core::ptr::addr_of_mut!(PHYSICAL_MEMORY);
+    let mut memory = PHYSICAL_MEMORY.lock_irqsave();
 
-        match (*slot).as_mut() {
-            Some(manager) => f(manager),
-            None => panic!("physical memory manager not initialized"),
-        }
+    match memory.as_mut() {
+        Some(manager) => f(manager),
+        None => panic!("physical memory manager not Initialized"),
     }
 }
 
