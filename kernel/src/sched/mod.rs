@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use core::arch::asm;
 
-use crate::arch::{context, cpu, timer_tick};
+use crate::arch::{context, cpu, timer, timer_tick};
 use crate::drivers::uart;
 
 use context::CpuContext;
@@ -40,9 +40,18 @@ impl Scheduler {
     }
 
     fn collect_woken_threads(&mut self) {
+        let now = timer::counter();
+
         for _ in 0..self.blocked.len() {
             let mut thread = self.blocked.pop_front().unwrap();
-            if thread.wake.take_notification() {
+
+            let ready = match thread.state {
+                ThreadState::Blocked => thread.wake.take_notification(),
+                ThreadState::Sleeping { start, duration } => now.wrapping_sub(start) >= duration,
+                _ => panic!("unexpected thread state in blocked queue"),
+            };
+
+            if ready {
                 thread.state = ThreadState::Ready;
                 self.ready.push_back(thread);
             } else {
@@ -135,6 +144,23 @@ pub fn block() {
         switch_to_scheduler(ThreadState::Blocked);
     }
     cpu::enable_irq();
+}
+
+/// Sleep for at leaast the requested number of milliseconds.
+/// Call from an IRQ-enabled kernel thread without holding any kernel locks.
+pub fn sleep_ms(milliseconds: u32) {
+    {
+        if milliseconds == 0 {
+            return;
+        }
+
+        let duration = (timer::frequency() * u64::from(milliseconds)).div_ceil(1000);
+
+        mask_thread_irqs();
+        let start = timer::counter();
+        switch_to_scheduler(ThreadState::Sleeping { start, duration });
+        cpu::enable_irq();
+    }
 }
 
 /// Called with IRQs masked by the local interrupt handler.
@@ -256,6 +282,17 @@ pub fn run(entries: &[(ThreadEntry, u64)]) -> ! {
                 (*scheduler).blocked.push_back(thread);
             },
 
+            ThreadState::Sleeping { start, duration } => {
+                unsafe {
+                    (*scheduler).blocked.push_back(thread);
+                }
+
+                #[cfg(feature = "scheduler-check")]
+                check::on_sleep_queued(start, duration);
+
+                #[cfg(not(feature = "scheduler-check"))]
+                let _ = (start, duration);
+            }
             ThreadState::Exited => {
                 uart::write(|out| {
                     out.puts("Thread exited: ");

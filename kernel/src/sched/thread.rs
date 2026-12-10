@@ -40,6 +40,7 @@ pub enum ThreadState {
     Running,
     Blocked,
     Exited,
+    Sleeping { start: u64, duration: u64 },
 }
 
 struct KernelStack {

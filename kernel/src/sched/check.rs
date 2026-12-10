@@ -27,7 +27,25 @@ static CPUS: [CheckState; 2] = [const {
         finished_sending: AtomicBool::new(false),
     }
 }; 2];
+
 static ENTERING_IDLE: AtomicBool = AtomicBool::new(false);
+
+static SLEEP_CHECK_ARMED: AtomicBool = AtomicBool::new(false);
+static SLEEP_QUEUED: AtomicBool = AtomicBool::new(false);
+static SLEEP_START: AtomicU64 = AtomicU64::new(0);
+static SLEEP_DURATION: AtomicU64 = AtomicU64::new(0);
+static POST_SLEEP_BLOCK_RETURNED: AtomicBool = AtomicBool::new(false);
+
+/// Called on the scheduler stack after a sleeping thread has been queued.
+pub(super) fn on_sleep_queued(start: u64, duration: u64) {
+    if cpu::cpu_affinity() != 0 || !SLEEP_CHECK_ARMED.swap(false, Ordering::Relaxed) {
+        return;
+    }
+
+    SLEEP_START.store(start, Ordering::Relaxed);
+    SLEEP_DURATION.store(duration, Ordering::Relaxed);
+    SLEEP_QUEUED.store(true, Ordering::Release);
+}
 
 pub(crate) fn run(arg: u64) {
     let local = &CPUS[arg as usize];
@@ -55,14 +73,37 @@ pub(crate) fn run(arg: u64) {
     }
     local.finished_sending.store(true, Ordering::Release);
     if arg == 1 {
-        while !ENTERING_IDLE.load(Ordering::Acquire) {
-            core::hint::spin_loop();
-        }
+        wait_for_flag(
+            &ENTERING_IDLE,
+            "FAIL: CPU0 never entered the idle-wake check\n",
+        );
+
         let start = timer::counter();
+
         while timer::counter().wrapping_sub(start) < timer::frequency() / 4 {
             core::hint::spin_loop();
         }
+
         remote.wake();
+        wait_for_flag(&SLEEP_QUEUED, "FAIL: CPU0 never queued its timed sleep\n");
+
+        let sleep_start = SLEEP_START.load(Ordering::Relaxed);
+        let sleep_duration = SLEEP_DURATION.load(Ordering::Relaxed);
+
+        remote.wake();
+
+        let elapsed = timer::counter().wrapping_sub(sleep_start);
+        if elapsed >= sleep_duration {
+            uart::puts("FAIL: CPU1 missed the wake-during-sleep window\n");
+            panic!("wake timing unverified");
+        }
+
+        wait_for_flag(
+            &POST_SLEEP_BLOCK_RETURNED,
+            "FAIL: CPU0 did not return from block after its timed sleep\n",
+        );
+
+        uart::puts("PASS: cross-CPU wake permit survived timed sleep\n");
     }
 }
 
@@ -72,6 +113,7 @@ fn worker(arg: u64) {
     while !local.sent_early_wake.load(Ordering::Acquire) {
         core::hint::spin_loop();
     }
+
     // The first wake has already completed. Blocking must consume its permit.
     block();
     for round in 1..=ROUNDS {
@@ -79,19 +121,53 @@ fn worker(arg: u64) {
         block();
         assert_eq!(cpu::cpu_affinity(), arg);
     }
+
     if arg == 0 {
-        while !local.finished_sending.load(Ordering::Acquire) {
-            core::hint::spin_loop();
-        }
-        // With no local tick, only a remote interrupt can wake the idle CPU.
+        wait_for_flag(
+            &local.finished_sending,
+            "FAIL: CPU0 sender did not finish its wake rounds\n",
+        );
+
+        // Exercise the original idle wake with CPU0's local timer disabled.
         timer::disable_physical_timer();
         ENTERING_IDLE.store(true, Ordering::Release);
         block();
         crate::arch::timer_tick::init();
+
+        // The next wake from CPU1 belongs to the timed-sleep test.
+        SLEEP_CHECK_ARMED.store(true, Ordering::Relaxed);
     }
+
+    let start = timer::counter();
+    super::sleep_ms(250);
+
+    let elapsed = timer::counter().wrapping_sub(start);
+    assert!(elapsed >= timer::frequency().div_ceil(4));
+    assert_eq!(cpu::cpu_affinity(), arg);
+
+    if arg == 0 {
+        // CPU1 supplied one permit while this thread was sleeping.
+        block();
+        POST_SLEEP_BLOCK_RETURNED.store(true, Ordering::Release);
+    }
+
     uart::write(|out| {
         out.puts("Scheduler check passed on CPU ");
         out.put_hex(arg);
         out.putc(b'\n');
     });
+}
+
+fn wait_for_flag(flag: &AtomicBool, failure: &str) {
+    let start = timer::counter();
+    let timeout = timer::frequency().saturating_mul(5);
+
+    while !flag.load(Ordering::Acquire) {
+        if timer::counter().wrapping_sub(start) >= timeout {
+            uart::puts(failure);
+            panic!("scheduler check timed out");
+        }
+
+        core::hint::spin_loop();
+    }
 }

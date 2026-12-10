@@ -164,3 +164,51 @@ RAM (0x4000_0000 .. 0x4800_0000)
 ```
 
 The bitmap sits right at the start of usable memory. The frame allocator uses the remaining frames above the bitmap. Page tables occupy some frames above the allocator, and the heap region is claimed on top of that. The order matters: bitmap first, then allocator, then page tables, then reserved heap, with the future heap allocator sitting inside the reserved region.
+
+## Notes from bring-up and debugging
+
+### Getting back from the first breakpoint
+
+Early on, I used `brk #0` to check whether the vector table could get me into Rust. The handler could print the exception details, but the assembly still ended in a branch to itself. Reaching the handler only checked half the trip. For this deliberate breakpoint, the Rust handler advances the saved `ELR_EL1` by four bytes so execution continues at the next instruction. The assembly restores the saved registers and processor state and executes `eret`. I put an `After BRK` print immediately after the breakpoint so the return path had its own visible check. Advancing the PC belongs to the breakpoint case. Skipping a faulting memory instruction would hide a different problem.
+
+### A hole in the bitmap and two adjacent free blocks
+
+The first contiguous page allocator took one free frame at a time and checked whether each address followed the last. With a free frame before a hole and a long free run after it, the request could fail even though it fit. Worse, the first frame taken beyond the hole was outside the range the failure path freed. In `kernel/src/memory/allocator.rs`, the search now counts consecutive clear bits, starts counting again at each occupied frame, and marks the run only after it has found enough space.
+
+Once the heap could grow beyond its initial pages, the order of its free list mattered. Freeing memory inserted blocks in address order, but growing the heap put the highest-address block at the head. Two pieces of memory could touch and still sit far apart in the list, where the merge code would never see them as neighbours. Both paths now use `insert_free_block()` in `kernel/src/memory/heap.rs`. It finds the insertion point and merges with either neighbour whose address meets the block boundary.
+
+Three bytes are enough to see the alignment issue on paper. Even if the user's pointer is aligned, splitting the block immediately after those three bytes can leave the *next* free-block header unaligned. The allocator rounds the space used by the header and payload up to the alignment of `FreeBlock`. I also moved the heap bounds checks in `deallocate()` ahead of the first read of the header. The old order tried to read the size through a pointer it was still about to check.
+
+### Bringing CPU1 online
+
+CPU0's boot entry clears BSS and takes the primary boot stack. By the time PSCI starts CPU1, that memory holds live kernel state. CPU1 therefore has its own assembly entry in `arch/arm64/boot.S`. It uses the CPU index supplied by PSCI to select a separate stack and goes straight to the secondary Rust entry. Interrupt setup also has a per-CPU part. Each CPU looks up its own GIC redistributor before enabling its timer interrupt and SGIs. The CPU1 timer count and its acknowledgement of an IPI sent by CPU0 gave me separate checks for those two interrupt paths.
+
+Both CPUs write to the same PL011. A message containing a label, a hexadecimal value and a newline used to take several separate UART calls, leaving gaps where the other CPU could print. `uart::write` now holds the transmit lock across the whole message. It saves and masks local IRQs before taking the lock and restores them after releasing it. Otherwise an interrupt trying to print on the same CPU could spin forever while the interrupted code still owned the UART.
+
+### Cargo failed and QEMU booted anyway
+
+While putting the physical memory manager behind an IRQ-safe spinlock, I left `mut` on the `PHYSICAL_MEMORY` static. Rust reported `E0133` at both calls to `lock_irqsave()`. The lock already provides the interior mutability the manager needs. Removing `mut` from the static let initialization and later allocator access use the same lock.
+
+That build failure uncovered a second bug. PowerShell returned exit code zero, and the run command launched the kernel binary left over from the previous build. The SGI, barrier and heap checks all passed on that old image. In `scripts/lych.ps1`, build, run and debug now share a build step that checks `$LASTEXITCODE` immediately after Cargo returns. I checked the failure path with Cargo returning 37. The wrapper returned 37 and never launched QEMU.
+
+The Bash copy had picked up PowerShell error handling and a mismatched quote in the CPU count. Bash already exits on a failed build through `set -e`. The script now changes to the project directory, reads `CPUS="${2:-2}"`, and passes that value to QEMU for both run and debug. The LF rule for `scripts/lych` keeps its Bash line endings on a Windows checkout.
+
+### Whose registers and whose stack?
+
+The first cooperative switch saved the outgoing thread through `x0` and then used `x0` again to restore registers. That loaded the state I had just saved. The incoming context pointer was in `x1`. In `arch/arm64/context.S`, the restores now use `x1`, including the load of the incoming stack pointer. With that correction, four threads ran five iterations each across CPU0 and CPU1, yielded, resumed and exited. An exiting thread switches to the scheduler stack before its `Box<Thread>` is dropped. That gives its own stack a safe place to be freed from. The four exit messages alone don't measure how much heap space was reclaimed.
+
+A timer interrupt can arrive in the middle of an instruction sequence with live registers that a cooperative yield would let a function call overwrite. There is also only one `ELR_EL1` and `SPSR_EL1` per CPU. Another IRQ on that CPU can overwrite the return address and status of a suspended thread. The IRQ entry in `arch/arm64/exception.S` keeps those values, the general-purpose and SIMD registers, and the FP control and status on the interrupted thread's stack. After the GIC receives end-of-interrupt, the scheduler can switch away. When the thread gets another turn it finishes the IRQ return through its own frame.
+
+### What happened after the sixth thread exit
+
+The original idle loop checked the ready queue, enabled IRQs, then executed `wfi`. A wake interrupt arriving between the last two instructions could be handled before the CPU went to sleep. The scheduler now keeps IRQs masked from the queue check through `wfi`, then enables them and checks the queue again. The earlier idle test disabled CPU0's local timer so a later timer tick couldn't accidentally rescue a missed wake.
+
+In the earlier two-CPU sleep check, both workers called `sleep_ms(250)`, measured at least a quarter second on the generic timer, checked their CPU affinity and printed their pass messages. The early wake in that test came before an ordinary `block()`. I still needed to find out what happened to a permit delivered *during* a timed sleep.
+
+The new run got through the SGI, Work IPI, barrier and heap checks. The last UART line in the excerpt was `Thread exited: 0x0000000000000006`. That number is assigned when a thread is created. It doesn't tell me which CPU or which worker stopped making progress. The new worker also ends without the old per-CPU pass print.
+
+Following the sender in `kernel/src/sched/check.rs` explains the missing timeout. After the 64 wake rounds, CPU1 waits for `ENTERING_IDLE`. The flag starts false. When I added the sleep check, the CPU0 worker went straight from the rounds to arming its timed sleep, leaving no code that sets that flag. CPU1 can spin there forever, before either of its two test wakes or either five-second timeout. CPU0's timer is still running, so its sleep can expire normally. Its next `block()` can then wait indefinitely for the permit CPU1 never sent.
+
+The sleeping queue already has the intended rule. `WakeHandle::wake()` sets a pending bit. When the scheduler scans a sleeping thread, it checks only the timer deadline and leaves that bit alone. After the deadline, the worker's next `block()` can consume it. The six exits don't exercise that sequence.
+
+The repair still to verify is in the test handshake. CPU0 needs to finish sending its round wakes, disable its local timer, publish `ENTERING_IDLE`, and block for CPU1's original idle wake. Once it resumes, it must restart the timer **before** arming the 250 ms sleep. The scheduler already publishes `SLEEP_QUEUED` after it puts that sleeper on the queue. That gives CPU1 a precise point to send the second wake and check that the deadline is still ahead. The success line for this case is `PASS: cross-CPU wake permit survived timed sleep`. CPU1 prints it only after CPU0 has returned from its post-sleep `block()` and published completion. That line is still outstanding.
