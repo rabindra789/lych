@@ -2,7 +2,9 @@ use core::arch::global_asm;
 
 global_asm!(include_str!("../../../arch/arm64/boot.S"));
 global_asm!(include_str!("../../../arch/arm64/exception.S"));
+global_asm!(include_str!("../../../arch/arm64/context.S"));
 
+pub mod context;
 pub mod cpu;
 pub mod exception;
 pub mod gic;
