@@ -168,6 +168,7 @@ fn wait_for_flag(flag: &AtomicBool, failure: &str) {
             panic!("scheduler check timed out");
         }
 
-        core::hint::spin_loop();
+        // The thread that can advance this check may be ready on this CPU.
+        super::yield_now();
     }
 }
