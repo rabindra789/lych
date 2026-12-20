@@ -279,6 +279,7 @@ pub extern "C" fn kernel_main() -> ! {
 
     uart::puts("Initializing page tables...\n");
     memory::mmu::init_page_tables();
+    memory::test_page_table_mappings();
     uart::puts("Page tables initialized\n");
 
     uart::puts("Installing page table root...\n");

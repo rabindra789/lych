@@ -21,6 +21,19 @@ SECTIONS
         __text_end = .;
     }
 
+    .user.text : ALIGN(4K)
+    {
+        __user_text_start = .;
+
+        KEEP(*(.user.text))
+
+        . = ALIGN(4K);
+        __user_text_end = .;
+    }
+
+    ASSERT(SIZEOF(.user.text) == 4096,
+        "Embedded user program must occupy one page")
+
     .rodata : ALIGN(4K)
     {
         __rodata_start = .;
@@ -35,11 +48,25 @@ SECTIONS
         __data_end = .;
     }
 
+    . = ALIGN(4K);
+
+    __user_text_bottom = .;
+    . += 4K;
+    __user_text_top = .;
+
     .bss (NOLOAD) : ALIGN(4K)
     {
         __bss_start = .;
+
         *(.bss*)
         *(COMMON)
+
+        . = ALIGN(4K);
+
+        __user_stack_bottom = .;
+        . += 4K;
+        __user_stack_top = .;
+
         __bss_end = .;
     }
 
@@ -62,4 +89,7 @@ SECTIONS
 
     /* Keep the memory allocator beyond all reserved boot stacks. */
     __stack_top = .;
+
+    ASSERT(__stack_top <= 0x40200000,
+        "Kernel and user image exceed the first 2 MiB block")
 }

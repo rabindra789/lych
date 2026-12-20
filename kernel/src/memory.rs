@@ -273,65 +273,80 @@ pub fn virt_to_phys(addr: VirtAddr) -> PhysAddr {
 }
 
 pub fn test_page_table_mappings() {
-    mmu::init_page_tables();
-
     mmu::with_page_table_hierarchy(|hierarchy| {
-        // Verify RAM identity mapping.
         mmu::with_page_table(hierarchy.l2, |table| {
-            for index in 0..64 {
-                let expected_physical = 0x4000_0000 + (index as u64 * 0x20_0000);
+            assert_eq!(
+                table.entries[0],
+                mmu::table_descriptor(hierarchy.l3.start.as_u64())
+            );
+
+            for index in 1..64 {
+                let physical = crate::platform::RAM_BASE + index as u64 * 0x20_0000;
 
                 let entry = table.entries[index];
 
-                assert_eq!(entry & mmu::DESC_VALID, mmu::DESC_VALID);
-
-                assert_eq!(entry & mmu::DESC_TABLE, 0);
-
+                assert_eq!(entry & 0b11, 0b01);
                 assert_eq!(entry & 0xC0, mmu::AP_RW_EL1);
-
-                let physical = entry & 0x0000_FFFF_FFE0_0000;
-
-                assert_eq!(physical, expected_physical);
+                assert_eq!(entry & 0x0000_FFFF_FFE0_0000, physical);
+                assert_ne!(entry & mmu::UXN, 0);
+                assert_ne!(entry & mmu::PXN, 0);
             }
 
-            // Everything after the 64 RAM blocks must remain unused.
             for index in 64..mmu::ENTRY_COUNT {
                 assert_eq!(table.entries[index], 0);
             }
         });
 
-        // Verify device mappings: GIC Distributor/Redistributors and UART.
-        mmu::with_page_table(hierarchy.uart_l2, |table| {
-            let assert_device_block = |index: usize, expected_physical: u64| {
+        mmu::with_page_table(hierarchy.l3, |table| {
+            let code = mmu::user_code_address();
+            let stack = mmu::user_stack_bottom();
+
+            assert_ne!(code, stack);
+            assert_eq!(mmu::user_stack_top() - stack, PAGE_SIZE);
+
+            for index in 0..mmu::ENTRY_COUNT {
+                let physical = crate::platform::RAM_BASE + index as u64 * PAGE_SIZE;
+
                 let entry = table.entries[index];
 
-                assert_eq!(entry & mmu::DESC_VALID, mmu::DESC_VALID);
-                assert_eq!(entry & mmu::DESC_TABLE, 0);
+                assert_eq!(entry & 0b11, 0b11);
+                assert_eq!(entry & 0x0000_FFFF_FFFF_F000, physical);
 
-                let physical = entry & 0x0000_FFFF_FFE0_0000;
-                assert_eq!(physical, expected_physical);
-            };
-
-            // Map 0x0800_0000 through 0x089F_FFFF in 2 MiB blocks.
-            for index in 64..69 {
-                let expected_physical = 0x0800_0000 + ((index as u64 - 64) * 0x20_0000);
-
-                assert_device_block(index, expected_physical);
+                if physical == code {
+                    assert_eq!(entry & 0xC0, mmu::AP_RO_EL0);
+                    assert_eq!(entry & mmu::UXN, 0);
+                    assert_ne!(entry & mmu::PXN, 0);
+                } else if physical == stack {
+                    assert_eq!(entry & 0xC0, mmu::AP_RW_EL0);
+                    assert_ne!(entry & mmu::UXN, 0);
+                    assert_ne!(entry & mmu::PXN, 0);
+                } else {
+                    assert_eq!(entry & (1 << 6), 0);
+                    assert_ne!(entry & mmu::UXN, 0);
+                }
             }
+        });
 
-            // PL011 UART at 0x0900_0000.
-            assert_device_block(72, 0x0900_0000);
-
-            // No unexpected device mappings.
+        mmu::with_page_table(hierarchy.uart_l2, |table| {
             for index in 0..mmu::ENTRY_COUNT {
-                if !(64..69).contains(&index) && index != 72 {
-                    assert_eq!(table.entries[index], 0);
+                let entry = table.entries[index];
+
+                if (64..69).contains(&index) || index == 72 {
+                    let physical = index as u64 * 0x20_0000;
+
+                    assert_eq!(entry & 0b11, 0b01);
+                    assert_eq!(entry & 0xC0, mmu::AP_RW_EL1);
+                    assert_eq!(entry & 0x0000_FFFF_FFE0_0000, physical);
+                    assert_ne!(entry & mmu::PXN, 0);
+                    assert_ne!(entry & mmu::UXN, 0);
+                } else {
+                    assert_eq!(entry, 0);
                 }
             }
         });
     });
 
-    crate::drivers::uart::puts("Identity mappings validated successfully\n");
+    crate::drivers::uart::puts("User page mappings verified\n");
 }
 
 pub fn test_heap_reservation() {

@@ -12,15 +12,30 @@ pub const TABLE_INDEX_MASK: u64 = 0x1ff;
 
 pub const DESC_VALID: u64 = 1 << 0;
 pub const DESC_TABLE: u64 = 1 << 1;
+pub const DESC_PAGE: u64 = 1 << 1;
 
 pub const ATTR_DEVICE: u64 = 0;
 pub const ATTR_NORMAL: u64 = 1 << 2;
 
 pub const AP_RW_EL1: u64 = 0 << 6;
-pub const AP_RO_EL1: u64 = 1 << 7;
+pub const AP_RO_EL1: u64 = 2 << 6;
+
+pub const AP_RW_EL0: u64 = 1 << 6;
+pub const AP_RO_EL0: u64 = 3 << 6;
+
+pub const PXN: u64 = 1 << 53;
+pub const UXN: u64 = 1 << 54;
 
 pub const SH_INNER: u64 = 3 << 8;
 pub const ACCESS_FLAG: u64 = 1 << 10;
+
+unsafe extern "C" {
+    static __kernel_start: u8;
+    static __text_end: u8;
+    static __user_text_start: u8;
+    static __user_stack_bottom: u8;
+    static __user_stack_top: u8;
+}
 
 #[repr(C, align(4096))]
 pub struct PageTable {
@@ -118,12 +133,18 @@ impl PageTableHierarchy {
             table.entries[0] = table_descriptor(self.uart_l2.start.as_u64());
         });
 
+        self.map_first_ram_block();
         with_page_table(self.l2, |table| {
-            for index in 0..64 {
-                let physical = 0x4000_0000 + (index as u64 * 0x20_0000);
+            // The first 2 MiB requires individual page permissions.
+            table.entries[0] = table_descriptor(self.l3.start.as_u64());
 
-                table.entries[index] =
-                    block_descriptor(physical, ATTR_NORMAL | AP_RW_EL1 | SH_INNER | ACCESS_FLAG);
+            for index in 1..64 {
+                let physical = crate::platform::RAM_BASE + index as u64 * 0x20_0000;
+
+                table.entries[index] = block_descriptor(
+                    physical,
+                    ATTR_NORMAL | AP_RW_EL1 | SH_INNER | ACCESS_FLAG | PXN | UXN,
+                );
             }
         });
 
@@ -133,12 +154,50 @@ impl PageTableHierarchy {
             for index in 64..69 {
                 let physical = 0x0800_0000 + ((index as u64 - 64) * 0x20_0000);
 
-                table.entries[index] = block_descriptor(physical, ATTR_DEVICE | ACCESS_FLAG);
+                table.entries[index] =
+                    block_descriptor(physical, ATTR_DEVICE | AP_RW_EL1 | ACCESS_FLAG | PXN | UXN);
             }
 
             // PL011 UART at 0x0900_0000.
             // Required for UART output after enabling the MMU.
-            table.entries[72] = block_descriptor(0x0900_0000, ATTR_DEVICE | ACCESS_FLAG);
+            table.entries[72] = block_descriptor(
+                0x0900_0000,
+                ATTR_DEVICE | AP_RW_EL1 | ACCESS_FLAG | PXN | UXN,
+            );
+        });
+    }
+
+    fn map_first_ram_block(&self) {
+        let ram_base = crate::platform::RAM_BASE;
+
+        let kernel_start = &raw const __kernel_start as u64;
+        let text_end = &raw const __text_end as u64;
+
+        let user_code = user_code_address();
+        let user_stack = user_stack_bottom();
+
+        let normal = ATTR_NORMAL | SH_INNER | ACCESS_FLAG;
+
+        with_page_table(self.l3, |table| {
+            for index in 0..ENTRY_COUNT {
+                let physical = ram_base + index as u64 * PAGE_SIZE;
+
+                let permissions = if physical == user_code {
+                    // Read only executable user code.
+                    AP_RO_EL0 | PXN
+                } else if physical == user_stack {
+                    // Writable user stack with execution disabled.
+                    AP_RW_EL0 | PXN | UXN
+                } else if physical >= kernel_start && physical < text_end {
+                    // Privileged, read only kernel instructions.
+                    AP_RO_EL1 | UXN
+                } else {
+                    // Privileged kernel data and remaining RAM.
+                    AP_RW_EL1 | PXN | UXN
+                };
+
+                table.entries[index] = page_descriptor(physical, normal | permissions);
+            }
         });
     }
 }
@@ -207,13 +266,10 @@ pub fn page_offset(va: u64) -> u64 {
     va & 0xfff
 }
 
-pub fn page_descriptor(physical: u64) -> u64 {
-    (physical & 0x0000_FFFF_FFFF_F000)
-        | DESC_VALID
-        | ATTR_NORMAL
-        | AP_RO_EL1
-        | SH_INNER
-        | ACCESS_FLAG
+pub fn page_descriptor(physical: u64, attributes: u64) -> u64 {
+    assert!(crate::memory::is_page_aligned(physical));
+
+    (physical & 0x0000_FFFF_FFFF_F000) | DESC_VALID | DESC_PAGE | attributes
 }
 
 pub fn table_descriptor(physical: u64) -> u64 {
@@ -242,4 +298,16 @@ pub fn install_page_table_root() {
     let root = root_table_address();
 
     crate::arch::cpu::set_ttbr0_el1(root);
+}
+
+pub fn user_code_address() -> u64 {
+    &raw const __user_text_start as u64
+}
+
+pub fn user_stack_bottom() -> u64 {
+    &raw const __user_stack_bottom as u64
+}
+
+pub fn user_stack_top() -> u64 {
+    &raw const __user_stack_top as u64
 }
