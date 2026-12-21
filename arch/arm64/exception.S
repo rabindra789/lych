@@ -49,9 +49,16 @@ vector_table:
     VECTOR_ENTRY
 
     /* Lower EL, AArch64 */
+    .balign 0x80
+    b user_sync
+
+    .balign 0x80
+    b user_irq
+
+    /* FIQ */
     VECTOR_ENTRY
-    VECTOR_ENTRY
-    VECTOR_ENTRY
+
+    /* SError */
     VECTOR_ENTRY
 
     /* Lower EL, AArch32 */

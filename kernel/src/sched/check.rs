@@ -156,6 +156,10 @@ fn worker(arg: u64) {
         out.put_hex(arg);
         out.putc(b'\n');
     });
+
+    if arg == 0 {
+        crate::arch::user::run();
+    }
 }
 
 fn wait_for_flag(flag: &AtomicBool, failure: &str) {

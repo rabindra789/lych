@@ -213,7 +213,7 @@ fn switch_to_scheduler(state: ThreadState) {
 }
 
 /// Finish the current kernel thread.
-fn exit() -> ! {
+pub(crate) fn exit() -> ! {
     cpu::disable_irq();
 
     switch_to_scheduler(ThreadState::Exited);

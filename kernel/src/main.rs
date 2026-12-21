@@ -183,6 +183,7 @@ fn kernel_thread(arg: u64) {
     if arg % 2 == 1 {
         sched::spawn(kernel_thread, arg + 1);
     }
+
     for iteration in 0..5 {
         uart::write(|out| {
             out.puts("CPU: ");
@@ -198,6 +199,10 @@ fn kernel_thread(arg: u64) {
         });
 
         sched::yield_now();
+    }
+
+    if arg == 1 && !cfg!(feature = "scheduler-check") {
+        arch::user::run();
     }
 }
 
@@ -571,12 +576,12 @@ pub extern "C" fn exception_handler(frame: &mut ExceptionFrame) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn irq_handler() {
+pub extern "C" fn irq_handler() -> u32 {
     let intid = arch::gic::acknowledge_interrupt();
 
     // IDs 1020-1023 are special interrupt IDs.
     if (1020..=1023).contains(&intid) {
-        return;
+        return intid;
     }
 
     if intid == arch::gic::TIMER_IRQ {
@@ -588,6 +593,7 @@ pub extern "C" fn irq_handler() {
 
     arch::gic::end_interrupt(intid);
     sched::on_irq_return();
+    intid
 }
 
 unsafe extern "C" {

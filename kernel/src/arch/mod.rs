@@ -13,3 +13,4 @@ pub mod ipi;
 pub mod psci;
 pub mod timer;
 pub mod timer_tick;
+pub mod user;
