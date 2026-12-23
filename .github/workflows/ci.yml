@@ -15,11 +15,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-unknown-none
-          components: rustfmt
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show
+          rustc --version --verbose
+          cargo --version
 
       - name: Install QEMU
         run: |
@@ -34,6 +34,9 @@ jobs:
 
       - name: Test kernel boot
         run: python3 scripts/test_boot_kernel.py
+      
+      - name: Verify reproducible kernel builds
+        run: python3 scripts/test_reproducible_build.py
 
       - name: Build scheduler regression kernel
         run: cargo build --release --locked --features scheduler-check
