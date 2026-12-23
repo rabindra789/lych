@@ -9,6 +9,7 @@ mod memory;
 mod platform;
 mod sched;
 mod sync;
+mod syscall;
 
 use core::panic::PanicInfo;
 use drivers::uart;

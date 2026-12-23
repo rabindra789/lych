@@ -17,6 +17,10 @@ COMMON_MARKERS = {
     "PASS: EL0 SVC x0=0x1234",
     "PASS: timer returned to EL0 and stack survived",
     "PASS: EL0 kernel read denied",
+    "Hello from Lych EL0!",
+    "S",
+    "PASS: syscalls write and errors",
+    "User exited with status: 0x0000000000000000",
 }
 
 SCHEDULER_MARKERS = {

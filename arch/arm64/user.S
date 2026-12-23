@@ -7,10 +7,10 @@
 user_entry:
     mov x0, #0x1234
     str x0, [sp, #-16]!
-    svc #0
+    svc #1
 
 1:
-    svc #1
+    svc #2
     cbz x0, 1b
 
     ldr x0, [sp], #16
@@ -18,8 +18,120 @@ user_entry:
 
 user_probe:
     ldr x2, [x1]
-    svc #2
+    svc #3
     b .
+
+.global user_after_probe
+user_after_probe:
+    // Write a message from the read-only user code page.
+    mov x0, #1
+    adr x1, message
+    mov x2, #(message_end - message)
+    mov x8, #64
+    svc #0
+
+    cmp x0, #(message_end - message)
+    b.ne user_fail
+
+    // A kernel address must be rejected before reading it.
+    mov x0, #1
+    adrp x1, __kernel_start
+    mov x2, #1
+    mov x8, #64
+    svc #0
+
+    cmn x0, #14
+    b.ne user_fail
+
+    // Reject a range crossing the end of the user stack.
+    mov x0, #1
+    mov x1, sp
+    sub x1, x1, #1
+    mov x2, #2
+    mov x8, #64
+    svc #0
+
+    cmn x0, #14
+    b.ne user_fail
+
+    // Check address overflow.
+    mov x0, #1
+    mov x1, #-8
+    mov x2, #16
+    mov x8, #64
+    svc #0
+
+    cmn x0, #14
+    b.ne user_fail
+
+    // Unsupported file descriptor.
+    mov x0, #9
+    adr x1, message
+    mov x2, #1
+    mov x8, #64
+    svc #0
+
+    cmn x0, #9
+    b.ne user_fail
+
+    // Unknown syscall number.
+    mov x8, #255
+    svc #0
+
+    cmn x0, #38
+    b.ne user_fail
+
+    // Zero-length write.
+    mov x0, #1
+    mov x1, #0
+    mov x2, #0
+    mov x8, #64
+    svc #0
+
+    cbnz x0, user_fail
+
+    // Write from the writable user stack.
+    sub sp, sp, #16
+    mov w3, #0x0a53
+    strh w3, [sp]
+
+    mov x0, #1
+    mov x1, sp
+    mov x2, #2
+    mov x8, #64
+    svc #0
+
+    add sp, sp, #16
+
+    cmp x0, #2
+    b.ne user_fail
+
+    // All syscall checks passed.
+    mov x0, #1
+    adr x1, syscall_pass
+    mov x2, #(syscall_pass_end - syscall_pass)
+    mov x8, #64
+    svc #0
+
+    cmp x0, #(syscall_pass_end - syscall_pass)
+    b.ne user_fail
+
+    // exit(0)
+    mov x0, #0
+    mov x8, #93
+    svc #0
+
+user_fail:
+    svc #3
+    b .
+
+message:
+    .ascii "Hello from Lych EL0!\n"
+message_end:
+
+syscall_pass:
+    .ascii "PASS: syscalls write and errors\n"
+syscall_pass_end:
 
 .section ".text", "ax"
 .balign 4

@@ -15,6 +15,7 @@ unsafe extern "C" {
 
     static user_probe: u8;
     static __kernel_start: u8;
+    static user_after_probe: u8;
 }
 
 #[repr(C, align(16))]
@@ -59,7 +60,14 @@ pub extern "C" fn user_sync_handler(frame: &mut UserFrame) {
 
     if from_el0 && ec == EC_SVC64 {
         match frame.esr & 0xffff {
-            0 if frame.x[0] == 0x1234 && frame.sp == mmu::user_stack_top() - 16 => {
+            0 => {
+                frame.x[0] =
+                    crate::syscall::dispatch(frame.x[8], frame.x[0], frame.x[1], frame.x[2]) as u64;
+
+                return;
+            }
+
+            1 if frame.x[0] == 0x1234 && frame.sp == mmu::user_stack_top() - 16 => {
                 POLL_START.store(timer::counter(), Ordering::Relaxed);
                 TIMER_SEEN.store(false, Ordering::Relaxed);
 
@@ -67,7 +75,7 @@ pub extern "C" fn user_sync_handler(frame: &mut UserFrame) {
                 return;
             }
 
-            1 => {
+            2 => {
                 let seen = TIMER_SEEN.load(Ordering::Relaxed);
                 let start = POLL_START.load(Ordering::Relaxed);
 
@@ -99,7 +107,8 @@ pub extern "C" fn user_sync_handler(frame: &mut UserFrame) {
         uart::puts("PASS: timer returned to EL0 and stack survived\n");
         uart::puts("PASS: EL0 kernel read denied\n");
 
-        crate::sched::exit();
+        frame.elr = &raw const user_after_probe as u64;
+        return;
     }
 
     uart::write(|out| {
