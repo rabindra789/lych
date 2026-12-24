@@ -10,6 +10,7 @@ KERNEL = ROOT / "target/aarch64-unknown-none/release/kernel"
 
 COMMON_MARKERS = {
     "User page mappings verified",
+    "PASS: private stack mappings and frame release",
     "SGI TEST PASSED: CPU1 received SGI",
     "WORK IPI TEST PASSED: CPU1 received Work IPI",
     "SMP BARRIER TEST PASSED",

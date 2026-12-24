@@ -1,3 +1,4 @@
+pub mod address_space;
 pub mod allocator;
 pub mod heap;
 pub mod mmu;
