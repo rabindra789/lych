@@ -8,9 +8,10 @@ use core::arch::asm;
 
 use crate::arch::{context, cpu, timer, timer_tick};
 use crate::drivers::uart;
+use crate::process::Process;
 
 use context::CpuContext;
-use thread::{Thread, ThreadState};
+use thread::{Thread, ThreadKind, ThreadState};
 pub use thread::{ThreadEntry, WakeHandle};
 
 struct Scheduler {
@@ -32,8 +33,8 @@ impl Scheduler {
         }
     }
 
-    fn spawn(&mut self, entry: ThreadEntry, arg: u64) -> WakeHandle {
-        let thread = Box::new(Thread::new(entry, arg));
+    fn spawn(&mut self, kind: ThreadKind) -> WakeHandle {
+        let thread = Box::new(Thread::new(kind));
         let wake = thread.wake.clone();
         self.ready.push_back(thread);
         wake
@@ -99,12 +100,14 @@ fn current_thread() -> *mut Thread {
     thread
 }
 
-/// First execution point of a newly created kernel thread.
+/// A new thread starts on its own kernel stack with IRQs masked.
 extern "C" fn thread_start() -> ! {
-    let thread = current_thread();
-
-    let entry = unsafe { (*thread).entry };
-    let arg = unsafe { (*thread).arg };
+    // The local scheduler owns this thread. Copy its entry before enabling IRQs.
+    let kind = unsafe { &(*current_thread()).kind };
+    let ThreadKind::Kernel(entry, arg) = *kind else {
+        // Process::init claimed the user stack. ERET restores the user IRQ mask.
+        unsafe { crate::arch::user::run() }
+    };
 
     cpu::enable_irq();
 
@@ -125,10 +128,18 @@ fn mask_thread_irqs() {
 
 /// Start a new thread on the caller's CPU.
 pub fn spawn(entry: ThreadEntry, arg: u64) -> WakeHandle {
+    spawn_thread(ThreadKind::Kernel(entry, arg))
+}
+
+pub(crate) fn spawn_init() {
+    spawn_thread(ThreadKind::User(Process::init()));
+}
+
+fn spawn_thread(kind: ThreadKind) -> WakeHandle {
     mask_thread_irqs();
     current_thread();
     // Only this CPU accesses the scheduler, with IRQs masked.
-    let wake = unsafe { (*current_scheduler()).spawn(entry, arg) };
+    let wake = unsafe { (*current_scheduler()).spawn(kind) };
     cpu::enable_irq();
     wake
 }
@@ -212,6 +223,26 @@ fn switch_to_scheduler(state: ThreadState) {
     }
 }
 
+pub(crate) fn current_pid() -> u64 {
+    // SVC entry masks IRQs only the PID leaves this function.
+    let kind = unsafe { &(*current_thread()).kind };
+    match kind {
+        ThreadKind::User(process) => process.pid(),
+        ThreadKind::Kernel(..) => panic!("kernel thread has no PID"),
+    }
+}
+
+pub(crate) fn exit_process(status: u64) -> ! {
+    // The current thread owns the process until it switches back to the scheduler.
+    let kind = unsafe { &mut (*current_thread()).kind };
+    let ThreadKind::User(process) = kind else {
+        panic!("kernel thread tried to exit a process");
+    };
+
+    process.exit_status = Some(status);
+    exit();
+}
+
 /// Finish the current kernel thread.
 pub(crate) fn exit() -> ! {
     cpu::disable_irq();
@@ -226,7 +257,7 @@ pub fn run(entries: &[(ThreadEntry, u64)]) -> ! {
     let mut scheduler = Scheduler::new();
 
     for &(entry, arg) in entries {
-        scheduler.spawn(entry, arg);
+        scheduler.spawn(ThreadKind::Kernel(entry, arg));
     }
 
     let scheduler = &raw mut scheduler;
@@ -295,6 +326,18 @@ pub fn run(entries: &[(ThreadEntry, u64)]) -> ! {
             }
             ThreadState::Exited => {
                 uart::write(|out| {
+                    if let ThreadKind::User(process) = &thread.kind {
+                        out.puts("Process ");
+                        out.put_hex(process.pid());
+                        if let Some(status) = process.exit_status {
+                            out.puts(" exited with status: ");
+                            out.put_hex(status);
+                        } else {
+                            out.puts(" FAIL: terminated without exit()");
+                        }
+                        out.putc(b'\n');
+                    }
+
                     out.puts("Thread exited: ");
                     out.put_hex(thread.id);
                     out.putc(b'\n');

@@ -5,6 +5,12 @@
 .global user_probe
 
 user_entry:
+    // Save init's PID across the timer and the expected permission fault.
+    mov x8, #172
+    svc #0
+    cmp x0, #1
+    b.ne user_fail
+    mov x19, x0
     mov x0, #0x1234
     str x0, [sp, #-16]!
     svc #1
@@ -24,6 +30,10 @@ user_probe:
 .global user_after_probe
 user_after_probe:
     // Write a message from the read-only user code page.
+    mov x8, #172
+    svc #0
+    cmp x0, x19
+    b.ne user_fail
     mov x0, #1
     adr x1, message
     mov x2, #(message_end - message)
@@ -130,7 +140,7 @@ message:
 message_end:
 
 syscall_pass:
-    .ascii "PASS: syscalls write and errors\n"
+    .ascii "PASS: syscalls getpid, write and errors\n"
 syscall_pass_end:
 
 .section ".text", "ax"

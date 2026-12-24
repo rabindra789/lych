@@ -40,7 +40,7 @@ const _: () = {
     assert!(size_of::<UserFrame>() == 816);
 };
 
-pub fn run() -> ! {
+pub unsafe fn run() -> ! {
     // The current thread owns SP_EL1.
     // Only CPU) uses this user stack.
     unsafe { enter_user(mmu::user_code_address(), mmu::user_stack_top()) }

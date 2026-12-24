@@ -158,7 +158,7 @@ fn worker(arg: u64) {
     });
 
     if arg == 0 {
-        crate::arch::user::run();
+        super::spawn_init();
     }
 }
 

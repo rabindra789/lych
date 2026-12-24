@@ -3,6 +3,7 @@ use crate::memory::mmu;
 
 const SYS_WRITE: u64 = 64;
 const SYS_EXIT: u64 = 93;
+const SYS_GETPID: u64 = 172;
 
 const EBADF: i64 = -9;
 const EFAULT: i64 = -14;
@@ -53,17 +54,8 @@ fn write(fd: u64, address: u64, length: u64) -> i64 {
 pub fn dispatch(number: u64, arg0: u64, arg1: u64, arg2: u64) -> i64 {
     match number {
         SYS_WRITE => write(arg0, arg1, arg2),
-
-        SYS_EXIT => {
-            uart::write(|out| {
-                out.puts("User exited with status: ");
-                out.put_hex(arg0);
-                out.putc(b'\n');
-            });
-
-            crate::sched::exit();
-        }
-
+        SYS_EXIT => crate::sched::exit_process(arg0),
+        SYS_GETPID => crate::sched::current_pid() as i64,
         _ => ENOSYS,
     }
 }

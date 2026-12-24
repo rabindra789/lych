@@ -7,6 +7,7 @@ mod arch;
 mod drivers;
 mod memory;
 mod platform;
+mod process;
 mod sched;
 mod sync;
 mod syscall;
@@ -203,7 +204,7 @@ fn kernel_thread(arg: u64) {
     }
 
     if arg == 1 && !cfg!(feature = "scheduler-check") {
-        arch::user::run();
+        sched::spawn_init();
     }
 }
 

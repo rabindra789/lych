@@ -19,8 +19,8 @@ COMMON_MARKERS = {
     "PASS: EL0 kernel read denied",
     "Hello from Lych EL0!",
     "S",
-    "PASS: syscalls write and errors",
-    "User exited with status: 0x0000000000000000",
+    "PASS: syscalls getpid, write and errors",
+    "Process 0x0000000000000001 exited with status: 0x0000000000000000",
 }
 
 SCHEDULER_MARKERS = {
@@ -31,11 +31,11 @@ SCHEDULER_MARKERS = {
 
 def test_boot_kernel(scheduler_check):
     required = COMMON_MARKERS.copy()
-    expected_exits = 4
+    expected_exits = 5
 
     if scheduler_check:
         required.update(SCHEDULER_MARKERS)
-        expected_exits = 8
+        expected_exits = 9
 
     expected_iterations = {
         (cpu, thread, iteration)
@@ -90,6 +90,10 @@ def test_boot_kernel(scheduler_check):
 
                     if "FAIL" in line or "Lych Kernel Exception" in line:
                         raise RuntimeError(line)
+
+                    if line.startswith("Process 0x"):
+                        if line not in required or line in observed:
+                            raise RuntimeError("Unexpected process exit: " + line)
 
                     if line in required:
                         observed.add(line)

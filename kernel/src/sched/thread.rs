@@ -5,6 +5,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::context::CpuContext;
 use crate::arch::{cpu, ipi};
+use crate::process::Process;
 
 const KERNEL_STACK_SIZE: usize = 16 * 1024;
 
@@ -74,19 +75,23 @@ impl Drop for KernelStack {
     }
 }
 
+pub(super) enum ThreadKind {
+    Kernel(ThreadEntry, u64),
+    User(Process),
+}
+
 pub struct Thread {
     pub id: u64,
     pub context: CpuContext,
     pub state: ThreadState,
     pub wake: WakeHandle,
-    pub entry: ThreadEntry,
-    pub arg: u64,
+    pub(super) kind: ThreadKind,
 
     _stack: KernelStack,
 }
 
 impl Thread {
-    pub fn new(entry: ThreadEntry, arg: u64) -> Self {
+    pub(super) fn new(kind: ThreadKind) -> Self {
         let stack = KernelStack::new();
         let mut context = CpuContext::empty();
 
@@ -103,8 +108,7 @@ impl Thread {
                 owner: cpu::read_mpidr_el1(),
                 pending: AtomicBool::new(false),
             })),
-            entry,
-            arg,
+            kind,
             _stack: stack,
         }
     }
