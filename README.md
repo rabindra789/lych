@@ -1,218 +1,118 @@
 <p align="center">
-  <img src="assets/lych-logo.svg" alt="Lych OS Logo" width="140">
+  <img src="assets/lych-logo.svg" alt="Lych OS" width="120">
 </p>
 
-<h1 align="center">Lych</h1>
+<h1 align="center">Lych OS</h1>
+
+<p align="center">An open-source ARM64 operating system written in Rust.</p>
 
 <p align="center">
-  A monolithic ARM64 operating system written in Rust.
+  <a href="#contributing"><strong>Contribute</strong></a> ·
+  <a href="#sponsor-lych"><strong>Sponsor Lych</strong></a> ·
+  <a href="https://lych-os.tech/">Website</a> ·
+  <a href="https://docs.lych-os.tech/">Docs</a> ·
+  <a href="https://github.com/rabindra789/lych/discussions">Discussions</a> ·
+  <a href="#roadmap">Roadmap</a>
 </p>
 
 [![CI](https://github.com/rabindra789/lych/actions/workflows/ci.yml/badge.svg)](https://github.com/rabindra789/lych/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/rabindra789/lych)](https://github.com/rabindra789/lych/blob/main/LICENSE)
-[![Rust](https://img.shields.io/badge/language-Rust-orange?logo=rust)](https://www.rust-lang.org/)
-[![Architecture](https://img.shields.io/badge/arch-ARM64-blue)](https://github.com/rabindra789/lych)
 
-Lych is an open-source ARM64 operating system written in Rust. This repository contains the kernel, the platform bootstrap code, and the tooling and documentation needed to build, run, and debug the system.
+Lych boots two Cortex-A72 CPUs on QEMU `virt`, schedules kernel threads on both, and runs its first userspace process. That process asks for its PID, writes to the serial console, and exits. You can follow the entire path from [ARM64 startup](arch/arm64/boot.S) to [the first userspace instructions](arch/arm64/user.S) and [the Rust syscall handler](kernel/src/syscall.rs).
 
-The kernel is developed in small, self-contained pieces: boot, exception handling, memory management, and later timing, processes, userspace, and drivers. Each piece belongs to a documented phase and is kept small enough to follow and structured enough to extend.
-
-The kernel currently boots on QEMU `virt` with the EL1 MMU enabled and an identity mapping of RAM.
-
-## Getting Started
-
-### Prerequisites
-
-- A stable Rust toolchain (as pinned in `rust-toolchain.toml`), with the `rust-src` component and the `aarch64-unknown-none` target.
-- QEMU with an AArch64 system emulator (`qemu-system-aarch64`).
-- `gdb-multiarch` for debugging.
-
-Install the Rust prerequisites:
-
-```sh
-rustup component add rust-src
-rustup target add aarch64-unknown-none
-```
-
-Install QEMU and GDB through your system package manager, e.g.:
-
-```sh
-apt install qemu-system-arm gdb-multiarch
-```
-
-> **Windows:** use the `./scripts/lych` commands from Git Bash, or `.\scripts\lych.ps1` from PowerShell. The two scripts expose the same commands.
-
-### Build
-
-```sh
-./scripts/lych build
-```
-
-This produces `target/aarch64-unknown-none/release/kernel`, an ELF binary suitable for QEMU's `-kernel` option.
-
-### Run
-
-```sh
-./scripts/lych run
-```
-
-QEMU starts under the `virt` machine model with the CPU set to `cortex-a72`, and the serial console is connected to the terminal. Stop it with `Ctrl+C`.
-
-### Debug
-
-Terminal 1:
-
-```sh
-./scripts/lych debug
-```
-
-Terminal 2:
-
-```sh
-./scripts/lych gdb
-```
-
-The first starts QEMU paused with a GDB stub on `tcp::1234`; the second attaches `gdb-multiarch` to it.
-
-### Format
-
-```sh
-./scripts/lych fmt
-```
-
-Check formatting without changing files:
-
-```sh
-./scripts/lych fmt-check
-```
-
-### Clean
-
-```sh
-./scripts/lych clean
-```
-
-All development flows go through the scripts in `scripts/`: `./scripts/lych` (Git Bash, Linux, macOS) or `.\scripts\lych.ps1` (Windows PowerShell). The QEMU arguments, the CPU model, and the debug options are kept in these two files so they change in only one place when the platform or workflow changes.
-
-## Repository Layout
-
-| Path                  | Purpose                                            |
-|-----------------------|----------------------------------------------------|
-| `arch/arm64/`         | Startup assembly and exception-entry stubs        |
-| `boot/`               | Kernel linker script                               |
-| `kernel/`             | The kernel crate (`no_std`, `no_main`)            |
-| `kernel/src/arch/`    | CPU and exception-handling primitives             |
-| `kernel/src/drivers/` | Device drivers (currently the PL011 UART)         |
-| `kernel/src/memory/`  | Memory management (frame allocator, page tables)  |
-| `scripts/`            | Build, run, and debug entry points                |
-| `docs/`               | Development notes                                  |
-
-## Current Status
-
-The kernel boots on QEMU `virt` and currently provides:
-
-- ARM64 boot code in `arch/arm64/boot.S`
-- Rust kernel (`no_std`, `no_main`)
-- PL011 UART driver with early boot output
-- Exception vector table (`VBAR_EL1`)
-- Synchronous exception handling
-- Exception diagnostics: `ESR_EL1`, `ELR_EL1`, `SPSR_EL1`, previous exception level
-- Exception return via `ERET`
-- Resume execution after `BRK`
-- Kernel memory layout inspection (`.text`, `.rodata`, `.data`, `.bss`, stack, RAM)
-- Usable RAM region computation
-- Physical frame abstraction
-- Bitmap-backed frame allocator (allocation, deallocation, reuse)
-- Page-table hierarchy (L0-L3) for the EL1 stage-1 translation
-- Identity mapping of RAM on QEMU `virt`
-- UART device mapping at `0x0900_0000`
-- Memory attributes configured in `MAIR_EL1`
-- Translation control configured in `TCR_EL1` (4 KB granule, 48-bit virtual, 40-bit physical address space)
-- Page-table root installed in `TTBR0_EL1`
-- EL1 MMU enabled (`SCTLR_EL1.M`)
-
-## Roadmap
-
-Development is organized into phases. Each phase is implemented and documented before the next begins.
-
-### Phase 1: Boot and Exceptions
-- Complete
-
-### Phase 2: Memory
-- Kernel memory layout (done)
-- Physical frame allocator (done)
-- Page tables and identity mapping (done)
-- EL1 MMU enabled on QEMU `virt` (done)
-- Heap (pending)
-
-### Phase 3: Time and Interrupts
-- Generic timer
-- IRQ
-- Tick counter
-- Sleep
-
-### Phase 4: Processes
-- CPU context
-- Context switching
-- Scheduler
-- Idle task
-- Multiple kernel threads
-
-### Phase 5: Virtual Memory
-- User address spaces
-- Page faults
-- Copy-on-write
-- Memory protection
-
-### Phase 6: Userspace
-- EL0
-- System calls
-- Process loader
-- ELF loader
-- User applications
-
-### Phase 7: Drivers
-- Framebuffer
-- Keyboard
-- Storage
-- Filesystem
-
-### Phase 8: Networking
-- Ethernet
-- TCP/IP
-- DHCP
-- Ping
-- HTTP
-
-### Phase 9: Multiprocessor
-- Secondary cores
-- Spinlocks
-- SMP scheduler
-
-## Platforms
-
-Current:
-
-- QEMU `virt` (arm64)
-
-Planned:
-
-- Raspberry Pi
-- Generic ARM64 development boards
-- ARM laptops
-- ARM phones
+New to kernel code? Start with [how the first program prints a line](https://docs.lych-os.tech/userspace). If you’re here for scheduling, [here’s the story of the six thread exits](https://docs.lych-os.tech/scheduler). We thought we were testing a wake during sleep. One missing flag meant the second CPU never sent it. The [regression test](kernel/src/sched/check.rs) now checks exactly when that wake arrives and what happens to it.
 
 ## Contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for environment setup, build, and debugging instructions. The roadmap above lists the areas currently in scope. Please note our [Code of Conduct](CODE_OF_CONDUCT.md) and report security issues per the [Security Policy](SECURITY.md).
+If you figured out something that took a while to click, a short explanation is a welcome first patch. Here are three ideas. [Check existing issues](https://github.com/rabindra789/lych/issues) for related work or [start a discussion](https://github.com/rabindra789/lych/discussions) to coordinate a larger change.
+
+| Area | A first pull request | Start here |
+| --- | --- | --- |
+| Documentation | Add a worked example to the kernel notes tracing `getpid` all the way to `current_pid()` and back. | [User program](arch/arm64/user.S) · [Exception handler](kernel/src/arch/user.rs) |
+| Python tooling | Make a boot timeout list the missing CPU, thread and iteration combinations alongside the counts. | [Boot regression](scripts/test_boot_kernel.py) |
+| ARM64 and Rust | Add a userspace check that a write larger than one page returns `EINVAL`. | [Syscall implementation](kernel/src/syscall.rs) · [EL0 checks](arch/arm64/user.S) |
+
+Fork the repository, make a focused change on a branch, and open a pull request describing the behavior and how you checked it. For kernel changes, include the relevant QEMU output. See the [contribution guide](CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md) and [private security reporting instructions](SECURITY.md).
+
+## Sponsor Lych
+
+We’d like two programs to store different numbers at [the same virtual address](https://docs.lych-os.tech/memory) and each get its own number back after a context switch. Sponsorship would fund the time to make that work, test it and review patches. An ARM64 board with serial access or remote lab time would help us test beyond QEMU.
+
+- [Sponsor development on Buy Me a Coffee](https://buymeacoffee.com/rabindra789)
+- [Discuss company sponsorship or hardware support](mailto:rabindrameher116@gmail.com?subject=Lych%20OS%20sponsorship) with the maintainer. For hardware, please include the board model and available documentation.
+
+## Current status
+
+| Subsystem | What works on QEMU |
+| --- | --- |
+| [Boot and exceptions](kernel/src/arch/) | ARM64 assembly enters a `no_std` Rust kernel at EL1. Exception handlers report faults and return from breakpoints. The [PL011 UART](kernel/src/drivers/uart.rs) serializes output across CPUs. |
+| [Memory](kernel/src/memory/) | A bitmap tracks physical frames. Four-level page tables map RAM, UART and user pages. The shared heap reuses and coalesces free blocks and grows on demand within a limit. |
+| [Two-CPU scheduling](kernel/src/sched/) | PSCI starts CPU1. GICv3 delivers timer and inter-processor interrupts. Threads can yield, be preempted, block, wake across CPUs and sleep until a deadline. |
+| [Userspace](kernel/src/process.rs) | One embedded user program runs at EL0 as PID 1. It exercises `getpid`, `write` and `exit`, survives a timer interrupt and verifies that a kernel read is denied. |
+| [Address spaces](kernel/src/memory/address_space.rs) | A boot check builds two sets of page tables, verifies distinct physical stacks at the same virtual address and checks that the frames are released. Switching live processes between these tables is future work. |
+
+## Getting started
+
+Install [rustup](https://rustup.rs/) and QEMU with `qemu-system-aarch64`. On Debian or Ubuntu, install `qemu-system-arm` and optionally `gdb-multiarch` for debugging. [The toolchain file](rust-toolchain.toml) pins Rust and requests the ARM64 target, Rust sources and rustfmt.
+
+```sh
+git clone https://github.com/rabindra789/lych.git
+cd lych
+rustup show
+./scripts/lych run
+```
+
+On Windows, use Git Bash or replace `./scripts/lych` with `.\scripts\lych.ps1` in PowerShell. Both launchers build the kernel and start QEMU with two CPUs by default. Press **Ctrl+A**, then **X** to quit QEMU.
+
+| Command | Purpose |
+| --- | --- |
+| `./scripts/lych build` | Build the ELF at `target/aarch64-unknown-none/release/kernel`. |
+| `./scripts/lych debug` | Start QEMU paused with a GDB stub on port 1234. |
+| `./scripts/lych gdb` | Attach from a second terminal. |
+| `./scripts/lych fmt` and `./scripts/lych fmt-check` | Format Rust or check formatting. |
+| `./scripts/lych clean` | Remove build artifacts. |
+
+For help reading the serial output, see the [build and debugging guide](https://docs.lych-os.tech/building).
+
+### Run the regression checks
+
+On Linux with Python 3 and QEMU, run the same checks as [CI](.github/workflows/ci.yml). Each boot test runs the binary from the preceding build.
+
+```sh
+cargo fmt --all --check
+cargo build --release --locked
+python3 scripts/test_boot_kernel.py
+python3 scripts/test_reproducible_build.py
+cargo build --release --locked --features scheduler-check
+python3 scripts/test_boot_kernel.py --scheduler-check
+```
+
+The scheduler build must emit all three lines below, in any order, in addition to the normal boot and userspace checks.
+
+```text
+Scheduler check passed on CPU 0x0000000000000000
+Scheduler check passed on CPU 0x0000000000000001
+PASS: cross-CPU wake permit survived timed sleep
+```
+
+## Roadmap
+
+The next milestone is to run more than one user process with private stacks. The phases below overlap as the kernel grows.
+
+| Phase | Progress and remaining work |
+| --- | --- |
+| 1. Boot and exceptions | Implemented on QEMU `virt`. |
+| 2. Memory | Frame allocation, paging and the kernel heap are in place. |
+| 3. Time and interrupts | Per-CPU timer interrupts and timed sleep work. |
+| 4. Processes | Kernel threads and the first user process run. Multiple user processes are next. |
+| 5. Virtual memory | Private stack mappings are tested. Live address-space switching and copy-on-write remain ahead. |
+| 6. Userspace | An embedded EL0 program makes system calls. ELF loading and standalone applications are planned. |
+| 7. Drivers | Serial output works. Graphics, input, storage and filesystems are planned. |
+| 8. Networking | Ethernet and TCP/IP are planned. |
+| 9. Multiprocessor | Two CPUs run local schedulers with cross-CPU wakeups. Support for more CPUs is future work. |
+
+QEMU `virt` is the current platform. Future targets include Raspberry Pi, other ARM64 boards, ARM laptops and phones. See the [development notes](docs/notes.md) for the design history and [GitHub Actions](https://github.com/rabindra789/lych/actions) for test results.
 
 ## License
 
-Lych is released under the MIT License. See [LICENSE](LICENSE).
-
-
-## Support
-
-If you find Lych useful, consider supporting its development.
-
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/rabindra789)
+Lych is available under the [MIT License](LICENSE).

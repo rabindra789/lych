@@ -13,7 +13,7 @@ updates are tracked on the `main` branch until the first release.
 ## Reporting a Vulnerability
 
 Please report security vulnerabilities by emailing
-**mail@rabindrameher.in** instead of opening a public issue.
+**rabindrameher116@gmail.com** instead of opening a public issue.
 
 Please include:
 
